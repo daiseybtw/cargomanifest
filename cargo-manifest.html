@@ -1,0 +1,378 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sim Cargo Manifest</title>
+<style>
+*{box-sizing:border-box}
+body{font:14px system-ui,sans-serif;margin:0;background:#e9edf2;color:#111}
+header{background:#12233d;color:#fff;padding:14px 20px}
+header h1{font-size:18px;margin:0 0 10px}
+input,button,select{font:inherit;padding:8px 12px;margin:2px;border-radius:6px;border:1px solid #9aa7b8}
+button{background:#fff;color:#12233d;cursor:pointer}
+button.main{background:#f2a900;border-color:#f2a900;font-weight:600}
+#msg{margin:6px 2px 0;color:#ffd36b;min-height:1em}
+.sheet{background:#fff;max-width:900px;margin:20px auto;padding:32px;box-shadow:0 2px 12px #0003}
+.title{text-align:center;margin:0;font-size:20px;font-weight:700;letter-spacing:3px}
+.sub{text-align:center;margin:2px 0 8px;font-size:12px}
+.sim{border:2px solid #b00;color:#b00;padding:3px 8px;font-weight:bold;text-align:center;margin:0 0 12px}
+.boxes{display:grid;grid-template-columns:repeat(6,1fr);border-top:1px solid #000;border-left:1px solid #000}
+.box{grid-column:span 2;border-right:1px solid #000;border-bottom:1px solid #000;padding:4px 8px;min-height:44px}
+.box.half{grid-column:span 3}
+.box small,h2{display:block;font-size:10px;text-transform:uppercase;letter-spacing:1px;color:#444}
+.box b{font:600 15px ui-monospace,Consolas,monospace}
+h2{margin:18px 0 4px}
+table{border-collapse:collapse;width:100%}
+th,td{border:1px solid #000;padding:5px 8px;text-align:left}
+th{font-size:10px;text-transform:uppercase;background:#eef0f3}
+td{font:13px ui-monospace,Consolas,monospace}
+.n{text-align:right}
+#airline{display:flex;justify-content:center;align-items:center;gap:10px;font-weight:600;margin:0 0 10px}
+#airline img{height:40px;max-width:160px;object-fit:contain}
+.badge{color:#fff;border-radius:6px;padding:4px 10px;font:700 18px ui-monospace,Consolas,monospace;print-color-adjust:exact;-webkit-print-color-adjust:exact}
+td:first-child{white-space:nowrap}
+.sign{display:flex;gap:20px;flex-wrap:wrap;align-items:flex-end}
+canvas{border:1px solid #000;touch-action:none;max-width:100%}
+[hidden]{display:none!important}
+@page{margin:12mm}
+@media print{body{background:#fff}.noprint{display:none!important}.sheet{box-shadow:none;margin:0;padding:0;max-width:none}th,.sim{print-color-adjust:exact;-webkit-print-color-adjust:exact}tr{break-inside:avoid}canvas{border:0;border-bottom:1px solid #000}#pic{border:0}}
+</style>
+</head>
+<body>
+<header class="noprint">
+  <h1>&#9992; Sim Cargo Manifest</h1>
+  <input id="user" placeholder="SimBrief username or Pilot ID" size="30">
+  <button id="load" class="main">Load latest plan</button>
+  <button id="demo">Try a demo flight</button>
+  <select id="history" aria-label="Manifest history"></select>
+  <label>Dangerous goods <select id="dg"><option value="off">Off</option><option value="occasional" selected>Occasional</option><option value="frequent">Frequent</option></select></label>
+  <p id="msg" role="status"></p>
+</header>
+<main id="out" class="sheet" hidden>
+  <p class="title">CARGO MANIFEST</p>
+  <p class="sub">Layout based on ICAO Annex 9, Appendix 3</p>
+  <p class="sim">FOR FLIGHT SIMULATION ONLY</p>
+  <div id="airline"></div>
+  <div id="head" class="boxes"></div>
+  <h2>Consignments</h2>
+  <table id="tbl"></table>
+  <h2>Special loads / dangerous goods</h2>
+  <table id="special"></table>
+  <h2>NOTOC: dangerous goods notification to captain (simplified)</h2>
+  <table id="notoc"></table>
+  <h2>Pilot in command</h2>
+  <p>I have checked this simulated manifest and NOTOC.</p>
+  <div class="sign">
+    <label>Name<br><input id="pic"></label>
+    <canvas id="pad" width="500" height="120" aria-label="Signature box"></canvas>
+  </div>
+  <p id="stamp"></p>
+  <div class="noprint">
+    <button id="sign" class="main">Sign</button>
+    <button id="clear">Clear signature</button>
+    <button id="print">Print / save PDF</button>
+  </div>
+</main>
+<footer style="max-width:900px;margin:20px auto;padding:0 16px;font-size:12px;text-align:center">For flight simulation only. Not for real-world aviation or shipping. Not affiliated with or endorsed by SimBrief or any airline.<br>Your SimBrief ID, manifests and signatures are stored in this browser. Your ID is sent to SimBrief to fetch your flight plan.</footer>
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const str = v => typeof v === 'string' || typeof v === 'number' ? String(v) : '';
+const num = v => Math.max(0, Math.round(Number(str(v)) || 0));
+
+// [description, handling code, kg per piece]
+const GOODS = [
+  ['Machine parts','GEN',85],['Consumer electronics','VAL',14],['Pharmaceuticals, 2-8 C','PIL COL',22],
+  ['Clothing and textiles','GEN',18],['Automotive spares','GEN',40],['E-commerce parcels','GEN',9],
+  ['Mail','MAL',15],['Printed matter','GEN',12],['Medical equipment','GEN',55],
+  ['Lithium ion batteries, UN3481','ELI',11],['Aircraft spares','AOG',70],['Fresh produce','PER',16]
+];
+// Local specialities by departure airport
+const LOCAL = {
+  ENBR:['Fresh salmon on ice','PER ICE',25], ENGM:['Fresh salmon on ice','PER ICE',25],
+  HKJK:['Cut flowers','PER',13], EHAM:['Flower bulbs and cut flowers','PER',13],
+  SKBO:['Cut flowers','PER',13], SCEL:['Fresh fruit','PER',16], NZAA:['Chilled meat','PER COL',24],
+  VHHH:['Consumer electronics','VAL',14], LFPG:['Cosmetics and fashion goods','GEN',12]
+};
+
+// [ICAO, IATA, name, badge colour]
+const AIRLINES = [
+  ['UAE','EK','Emirates','#c8102e'], ['BOX','3S','AeroLogic','#1d3c6e'], ['BAW','BA','British Airways','#075aaa'],
+  ['DLH','LH','Lufthansa','#05164d'], ['GEC','LH','Lufthansa Cargo','#05164d'], ['AFR','AF','Air France','#002157'],
+  ['KLM','KL','KLM','#0077b3'], ['QTR','QR','Qatar Airways','#5c0632'], ['SIA','SQ','Singapore Airlines','#00266b'],
+  ['CPA','CX','Cathay Pacific','#005d63'], ['QFA','QF','Qantas','#c60000'], ['AAL','AA','American Airlines','#36495a'],
+  ['UAL','UA','United','#0033a0'], ['DAL','DL','Delta','#98002e'], ['FDX','FX','FedEx','#4d148c'],
+  ['UPS','5X','UPS','#351c15'], ['CLX','CV','Cargolux','#b5121b'], ['THY','TK','Turkish Airlines','#c70a0c'],
+  ['RYR','FR','Ryanair','#073590'], ['EZY','U2','easyJet','#c24e00'], ['SAS','SK','SAS','#000066'],
+  ['NOZ','DY','Norwegian','#b81c24']
+];
+const airline = code => AIRLINES.find(a => a[0] === code || a[1] === code);
+
+// Coloured code badge; replaced by logos/<ICAO or IATA>.<ext> if the user has put one there.
+const LOGO_TYPES = ["svg","png","jpg","jpeg","webp","avif","gif","bmp","ico"];
+function showBadge(code) {
+  const a = airline(code), el = $('airline');
+  el.hidden = !code;
+  if (!code) return;
+  el.innerHTML = `<span class="badge" style="background:${a ? a[3] : '#555'}">${esc(a ? a[1] : code)}</span> ${esc(a ? a[2] : code)}`;
+  const img = new Image();
+  img.alt = '';
+  img.onload = () => { const badge = el.querySelector('.badge'); if (badge && plan.operator === code) badge.replaceWith(img); };
+  const names = a ? [a[0], a[1]] : [code];
+  const files = names.flatMap(n => LOGO_TYPES.map(t => `logos/${encodeURIComponent(n)}.${t}`));
+  const tryType = i => {
+    if (i >= files.length) return;
+    img.onerror = () => tryType(i + 1);
+    img.src = files[i];
+  };
+  tryType(0);
+}
+
+function rng(seed) {
+  let h = 2166136261;
+  for (const c of seed) h = Math.imul(h ^ c.charCodeAt(0), 16777619);
+  return () => {
+    h = h + 0x6D2B79F5 | 0;
+    let t = Math.imul(h ^ h >>> 15, 1 | h);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+
+function parse(j) {
+  const w = j.weights || {}, g = j.general || {}, a = j.aircraft || {};
+  const cargo = num(w.cargo), freight = Math.min(cargo, num(w.freight_added));
+  return {
+    operator: str(g.icao_airline), flight: str(g.icao_airline) + str(g.flight_number),
+    from: str(j.origin && j.origin.icao_code), to: str(j.destination && j.destination.icao_code),
+    type: str(a.icaocode), reg: str(a.reg), unit: str(j.params && j.params.units) === 'lbs' ? 'lb' : 'kg',
+    out: num(j.times && j.times.sched_out), id: str(j.params && j.params.request_id),
+    pax: num(w.pax_count), bags: num(w.bag_count), cargo, freight,
+    pic: str(j.crew && j.crew.cpt), payload: num(w.payload)
+  };
+}
+
+// Rows always add up exactly to the plan's cargo weight.
+function build(p) {
+  const r = rng([p.id, p.flight, p.from, p.to, p.out, p.cargo].join('|'));
+  const rows = [];
+  const kgPer = p.unit === 'lb' ? 0.45359237 : 1;
+  // SimBrief's cargo figure includes bags; whatever is not added freight is baggage.
+  const baggage = p.cargo - p.freight;
+  if (baggage) rows.push({awb:'-', desc:'Passenger baggage', code:'BAG', pcs:p.bags || Math.ceil(baggage * kgPer / 18), wt:baggage});
+  const pool = GOODS.filter(g => g[1] !== "ELI" || dgLevel() !== "off");
+  const local = LOCAL[p.from];
+  let left = p.freight;
+  const count = Math.min(10, Math.max(1, Math.round(p.freight * kgPer / 900)));
+  for (let i = 0; i < count && left > 0; i++) {
+    const item = i === 0 && local ? local : pool.splice(Math.floor(r() * pool.length), 1)[0];
+    const share = i === count - 1 ? left : Math.max(1, Math.min(left, Math.round(left / (count - i) * (0.6 + r() * 0.8))));
+    left -= share;
+    const serial = 1000000 + Math.floor(r() * 9000000);
+    rows.push({
+      awb: String(100 + Math.floor(r() * 900)) + '-' + serial + (serial % 7),
+      desc: item[0], code: item[1], pcs: Math.max(1, Math.round(share * kgPer / item[2])), wt: share
+    });
+  }
+  return rows;
+}
+
+// Simplified for flight simulation. Not a shipping reference.
+// [UN number, shipping name, class, packing group, handling code, cargo aircraft only, kg per piece, max kg]
+const DG = [
+  ['UN1845','Carbon dioxide, solid (dry ice)','9','-','ICE',false,10,200],
+  ['UN1263','Paint','3','III','RFL',false,20,300],
+  ['UN2794','Batteries, wet, filled with acid','8','-','RCM',false,25,300],
+  ['UN1066','Nitrogen, compressed','2.2','-','RNG',false,60,300],
+  ['UN0012','Cartridges, small arms','1.4S','-','RXS',false,15,100],
+  ['UN2915','Radioactive material, Type A package','7','-','RRY',false,8,40],
+  ['UN3480','Lithium ion batteries','9','-','RBI',true,12,250]
+];
+const DG_CHANCE = {off:0, occasional:0.35, frequent:1};
+const dgLevel = () => $('dg').value;
+
+// Splits dangerous goods out of existing freight lines, so the total weight never changes.
+function addDangerous(rows, p, level) {
+  const r = rng(['dg', p.id, p.flight, p.out, p.cargo].join('|'));
+  if (r() >= DG_CHANCE[level]) return rows;
+  const pool = DG.filter(d => !d[5] || p.pax === 0);
+  const count = level === 'frequent' ? 1 + Math.floor(r() * 3) : 1;
+  for (let i = 0; i < count; i++) {
+    const from = rows.filter(x => x.code !== 'BAG' && !x.un && x.wt > 20).sort((a, b) => b.wt - a.wt)[0];
+    if (!from) break;
+    const d = pool.splice(Math.floor(r() * pool.length), 1)[0];
+    const wt = Math.max(1, Math.round(Math.min(d[7] * (p.unit === 'lb' ? 2.2046 : 1), from.wt / 2) * (0.4 + r() * 0.6)));
+    from.pcs = Math.max(1, Math.round(from.pcs * (from.wt - wt) / from.wt));
+    from.wt -= wt;
+    const serial = 1000000 + Math.floor(r() * 9000000);
+    rows.push({
+      awb: String(100 + Math.floor(r() * 900)) + '-' + serial + (serial % 7),
+      desc: d[1] + ', ' + d[0], code: d[4], wt,
+      pcs: Math.max(1, Math.round(wt * (p.unit === 'lb' ? 0.4536 : 1) / d[6])),
+      un: d[0], name: d[1], cls: d[2], pg: d[3], cao: d[5],
+      pos: p.pax === 0 ? 'Main deck' : r() < 0.5 ? 'Forward hold' : 'Aft hold'
+    });
+  }
+  return rows;
+}
+
+// Other special loads: [description, handling code, kg per piece, max kg]
+const SPECIAL = [
+  ['Sporting firearms, unloaded and cased','SWP',6,60], ['Munitions of war, state permit held','MUW',30,400],
+  ['Live animals','AVI',30,200], ['Human remains','HUM',120,120], ['Live human organs','LHO',8,16],
+  ['Valuable cargo, bullion','VAL',12,200], ['Diplomatic mail','DIP',10,80]
+];
+
+// Like dangerous goods, these are split out of freight lines so totals stay exact.
+function addSpecial(rows, p) {
+  const r = rng(['sp', p.id, p.flight, p.out, p.cargo].join('|'));
+  const pool = SPECIAL.slice();
+  const lb = p.unit === 'lb' ? 2.2046 : 1;
+  const count = Math.floor(r() * 3);
+  for (let i = 0; i < count; i++) {
+    const from = rows.filter(x => x.code !== 'BAG' && !x.un && !x.special && x.wt > 20).sort((a, b) => b.wt - a.wt)[0];
+    if (!from) break;
+    const s = pool.splice(Math.floor(r() * pool.length), 1)[0];
+    const wt = Math.max(1, Math.round(Math.min(s[3] * lb, from.wt / 2) * (0.5 + r() * 0.5)));
+    from.pcs = Math.max(1, Math.round(from.pcs * (from.wt - wt) / from.wt));
+    from.wt -= wt;
+    const serial = 1000000 + Math.floor(r() * 9000000);
+    rows.push({
+      awb: String(100 + Math.floor(r() * 900)) + '-' + serial + (serial % 7),
+      desc: s[0], code: s[1], wt, pcs: Math.max(1, Math.round(wt / lb / s[2])), special: true
+    });
+  }
+  return rows;
+}
+
+function showNotoc() {
+  const dg = rows.filter(x => x.un);
+  $('notoc').innerHTML = dg.length
+    ? `<tr><th>Air waybill no.</th><th>UN no.</th><th>Proper shipping name</th><th>Class</th><th>PG</th><th class="n">Pkgs</th><th class="n">Weight (${plan.unit})</th><th>Position</th><th>Unload</th></tr>` +
+      dg.map(x => `<tr><td>${x.awb}</td><td>${x.un}</td><td>${esc(x.name)}${x.cao ? ' (CARGO AIRCRAFT ONLY)' : ''}</td><td>${x.cls}</td><td>${x.pg}</td><td class="n">${x.pcs}</td><td class="n">${x.wt}</td><td>${x.pos}</td><td>${esc(plan.to)}</td></tr>`).join('')
+    : '<tr><td>NIL</td></tr>';
+}
+
+let plan, rows, signed = false, inked = false;
+const pad = $('pad'), ctx = pad.getContext('2d');
+
+function show(p) {
+  plan = p;
+  const saved = recall();
+  rows = saved.rows || addSpecial(addDangerous(build(p), p, dgLevel()), p);
+  showNotoc();
+  const date = p.out ? new Date(p.out * 1000).toISOString().slice(0, 16).replace('T', ' ') + 'Z' : 'not given';
+  const box = (label, value, half) => `<div class="box${half ? ' half' : ''}"><small>${label}</small><b>${esc(value || '-')}</b></div>`;
+  $('head').innerHTML = box('Owner or operator', airline(p.operator) ? airline(p.operator)[2] : p.operator) + box('Marks of nationality and registration', p.reg) + box('Aircraft type', p.type) +
+    box('Flight no.', p.flight) + box('Date / off blocks', date) + box('Passengers', String(p.pax)) +
+    box('Point of loading', p.from, true) + box('Point of unloading', p.to, true);
+  const total = k => rows.reduce((s, x) => s + x[k], 0);
+  $('tbl').innerHTML = `<thead><tr><th>Air waybill no.</th><th class="n">No. of packages</th><th>Nature of goods</th><th>Handling code</th><th class="n">Gross weight (${p.unit})</th></tr></thead><tbody>` +
+    rows.map(x => `<tr><td>${x.awb}</td><td class="n">${x.pcs}</td><td>${esc(x.desc)}</td><td>${x.code}</td><td class="n">${x.wt}</td></tr>`).join('') +
+    `<tr><th>Total</th><th class="n">${total('pcs')}</th><th colspan="2">Total payload on plan: ${p.payload} ${p.unit}</th><th class="n">${total('wt')}</th></tr></tbody>`;
+  const special = rows.filter(x => /PER|ELI|PIL|VAL|AOG|ICE|RFL|RCM|RNG|RXS|RRY|RBI|SWP|MUW|AVI|HUM|LHO|DIP/.test(x.code));
+  $('special').innerHTML = special.length
+    ? '<tr><th>Air waybill no.</th><th>Contents</th><th>Code</th></tr>' + special.map(x => `<tr><td>${x.awb}</td><td>${esc(x.desc)}</td><td>${x.code}</td></tr>`).join('')
+    : '<tr><td>NIL</td></tr>';
+  showBadge(p.operator);
+  $('pic').value = p.pic;
+  clearSig();
+  if (saved.signature) restore(saved.signature);
+  remember(saved.signature);
+  $('out').hidden = false;
+}
+
+// One saved manifest per SimBrief plan, kept in this browser.
+const storeKey = () => 'manifest:' + [plan.id, plan.flight, plan.from, plan.to, plan.out, plan.cargo, plan.freight].join('|');
+function recall() {
+  try { return JSON.parse(localStorage.getItem(storeKey())) || {}; } catch { return {}; }
+}
+function remember(signature) {
+  try { localStorage.setItem(storeKey(), JSON.stringify({rows, signature, plan, savedAt: recall().savedAt || Date.now()})); listHistory(); }
+  catch { $('msg').textContent = 'This browser could not save the manifest. Save a PDF to keep it.'; }
+}
+function restore(s) {
+  signed = inked = true;
+  $('pic').value = s.name; $('pic').disabled = true;
+  $('stamp').textContent = s.stamp;
+  const img = new Image(), key = storeKey();
+  img.onload = () => { if (signed && storeKey() === key) ctx.drawImage(img, 0, 0); };
+  img.src = s.image;
+}
+
+function clearSig() {
+  ctx.clearRect(0, 0, pad.width, pad.height);
+  signed = inked = false;
+  $('pic').disabled = false;
+  $('stamp').textContent = 'Not signed';
+}
+
+let drawing = false;
+const pos = e => {
+  const b = pad.getBoundingClientRect();
+  return [(e.clientX - b.left) * pad.width / b.width, (e.clientY - b.top) * pad.height / b.height];
+};
+pad.onpointerdown = e => {
+  if (signed) return;
+  drawing = true; pad.setPointerCapture(e.pointerId);
+  ctx.lineWidth = 2; ctx.lineCap = 'round'; ctx.beginPath(); ctx.moveTo(...pos(e));
+};
+pad.onpointermove = e => { if (drawing) { ctx.lineTo(...pos(e)); ctx.stroke(); inked = true; } };
+pad.onpointerup = pad.onpointercancel = () => drawing = false;
+
+$('sign').onclick = () => {
+  const name = $('pic').value.trim();
+  if (!name || !inked) { $('stamp').textContent = 'Enter your name and draw a signature first.'; return; }
+  signed = true; $('pic').disabled = true;
+  $('stamp').textContent = `Signed by ${name}, PIC, ${new Date().toISOString().slice(0, 16).replace('T', ' ')}Z`;
+  remember({name, stamp: $('stamp').textContent, image: pad.toDataURL()});
+};
+$('clear').onclick = () => { clearSig(); remember(); };
+$('print').onclick = () => print();
+
+$('load').onclick = async () => {
+  const u = $('user').value.trim();
+  if (!u) { $('msg').textContent = 'Enter your SimBrief username or Pilot ID.'; return; }
+  $('msg').textContent = 'Loading...';
+  $('out').hidden = true;
+  try {
+    const key = /^\d+$/.test(u) ? 'userid' : 'username';
+    const res = await fetch(`https://www.simbrief.com/api/xml.fetcher.php?${key}=${encodeURIComponent(u)}&json=1`);
+    const j = await res.json();
+    if (!res.ok || !j.weights) throw new Error((j.fetch && j.fetch.status) || 'No flight plan returned');
+    show(parse(j));
+    localStorage.setItem('simbriefUser', u);
+    $('msg').textContent = '';
+  } catch (e) {
+    $('msg').textContent = 'Could not load the plan: ' + e.message;
+  }
+};
+$('demo').onclick = () => {
+  $('msg').textContent = 'Demo data, not from SimBrief.';
+  show({operator:'UAE', flight:'UAE123', from:'ENBR', to:'EGLL', type:'B738', reg:'', unit:'kg', out:0, id:'demo',
+        pax:150, bags:140, cargo:4800, freight:2280, pic:'', payload:17400});
+};
+// History: every saved manifest that carries its flight details, newest first.
+function history_() {
+  return Object.keys(localStorage).filter(k => k.startsWith('manifest:')).map(k => {
+    try { return {key: k, ...JSON.parse(localStorage.getItem(k))}; } catch { return {}; }
+  }).filter(e => e.plan).sort((a, b) => b.savedAt - a.savedAt);
+}
+function listHistory() {
+  const items = history_();
+  $('history').innerHTML = `<option value="">History (${items.length})</option>` + items.map(e =>
+    `<option value="${esc(e.key)}">${new Date(e.savedAt).toISOString().slice(0, 10)}  ${esc(e.plan.flight)}  ${esc(e.plan.from)}-${esc(e.plan.to)}${e.signature ? '  (signed)' : ''}</option>`).join('');
+}
+$('history').onchange = () => {
+  const e = history_().find(x => x.key === $('history').value);
+  if (e) { $('msg').textContent = 'Opened from history.'; show(e.plan); }
+};
+listHistory();
+
+$('user').value = localStorage.getItem('simbriefUser') || '';
+$('dg').value = localStorage.getItem('dgLevel') || 'occasional';
+$('dg').onchange = () => localStorage.setItem('dgLevel', dgLevel());
+</script>
+</body>
+</html>
